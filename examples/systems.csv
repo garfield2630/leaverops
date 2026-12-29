@@ -1,0 +1,7 @@
+name,category,risk,owner_team,instructions,rotate_secrets
+Google Workspace,identity,critical,IT,"Suspend, transfer data, then delete; revoke app passwords",yes
+GitHub,code,critical,Engineering,"Remove from org; review tokens and deploy keys",yes
+AWS,cloud,critical,Platform,"Disable IAM user; delete access keys",yes
+Slack,communication,high,IT,"Deactivate; transfer channel ownership",no
+CRM,saas,high,Sales Ops,"Reassign records; deactivate seat",no
+VPN,network,high,Security,"Revoke certificate; remove from groups",no

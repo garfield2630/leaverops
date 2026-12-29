@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "leaverops"
+version = "0.1.0"
+description = "Open-source employee offboarding and access-revocation operations for IT, HR and security teams"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "LeaverOps contributors" }]
+keywords = ["offboarding", "access-revocation", "iam", "audit-log", "hr", "security", "self-hosted"]
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+  "Topic :: Office/Business",
+]
+dependencies = []
+
+[project.scripts]
+leaverops = "leaverops.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/garfield2630/leaverops"
+Documentation = "https://github.com/garfield2630/leaverops/tree/main/docs"
+Issues = "https://github.com/garfield2630/leaverops/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
