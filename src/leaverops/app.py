@@ -403,7 +403,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;p
 <label>Risk</label><select id="sRisk"><option>critical</option><option>high</option>
 <option selected>medium</option><option>low</option></select>
 <label>Owner team</label><input id="sTeam" value="IT">
-<label><input type="checkbox" id="sRotate" style="width:auto"> Shared secrets must be rotated</label>
+<label style="display:flex;gap:8px;align-items:center;margin:6px 0 10px"><input type="checkbox" id="sRotate" style="width:auto;margin:0"> Shared secrets must be rotated</label>
 <label>Revocation instructions</label><textarea id="sInstr" rows="2"></textarea>
 <button id="createSystem">Add system</button></section>
 </div>

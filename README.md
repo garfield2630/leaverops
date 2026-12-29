@@ -27,6 +27,10 @@ LeaverOps turns that into one auditable workflow:
 
 > 中文说明：[README.zh-CN.md](README.zh-CN.md)
 
+![LeaverOps dashboard with simulated demo data](docs/assets/dashboard.png)
+
+*Operator console with simulated demo data: open cases, overdue critical tasks, systems catalog, audit-chain status.*
+
 ## Why not a spreadsheet?
 
 Spreadsheets don't enforce order, don't require evidence, don't escalate
