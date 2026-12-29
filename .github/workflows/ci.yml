@@ -20,3 +20,19 @@ jobs:
         run: |
           PYTHONPATH=src python -m leaverops demo --db /tmp/demo.db
           PYTHONPATH=src python -m leaverops verify-audit --db /tmp/demo.db
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image and smoke test the container
+        run: |
+          docker build -t leaverops:ci .
+          docker run -d --name leaverops-ci -p 127.0.0.1:18080:8080 leaverops:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/healthz; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:18080/healthz
+          curl -fsS http://127.0.0.1:18080/ | grep -q "Leaver"
+          docker logs leaverops-ci
+          docker rm -f leaverops-ci
