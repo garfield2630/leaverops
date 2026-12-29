@@ -18,7 +18,9 @@ LeaverOps turns that into one auditable workflow:
    → knowledge transfer → final verification.
 3. **Close tasks with evidence.** Critical/high tasks cannot be closed without
    evidence (ticket link, who verified). Waiving a task requires an admin and
-   a written reason.
+   a written reason. Final verification is dependency-gated: it cannot close
+   until every other task is done or waived — all other tasks stay parallel,
+   so urgent access removal is never blocked.
 4. **Watch the risk.** Every task has an SLA due time by risk tier. Overdue
    work turns red, and each case carries a 0–100 risk score.
 5. **Prove it later.** Every action lands in a hash-chained, tamper-evident
@@ -62,7 +64,7 @@ docker compose up -d
 # http://127.0.0.1:8080 — data persists in the leaverops-data volume
 ```
 
-## Features (v0.1)
+## Features (v0.1.1)
 
 - **Multi-workspace tenancy** with strict workspace isolation on every query
 - **RBAC**: `owner` / `admin` / `operator` / `auditor` (read-only) / `viewer`
@@ -82,6 +84,7 @@ docker compose up -d
 - **Security basics done properly**: PBKDF2 password hashing, hashed session
   and API-key tokens, HttpOnly/SameSite cookies, CSRF header barrier, login
   rate limiting, security headers, 1 MB body cap
+- **Bilingual operator console** (English / 中文 toggle, remembered per browser)
 - **Zero dependencies**: Python standard library + SQLite (WAL). One file to
   back up.
 

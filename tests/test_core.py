@@ -88,6 +88,100 @@ class CoreTest(unittest.TestCase):
         self.assertEqual(completed["status"], "completed")
         self.assertEqual(completed["progress"]["percent"], 100)
 
+    def test_final_verification_waits_for_all_other_tasks(self):
+        case = self.make_case()
+        verification = case["tasks"][-1]
+        self.assertEqual(verification["kind"], "verification")
+        # Cannot close while prerequisites are pending, by done or waiver.
+        with self.assertRaises(DomainError):
+            self.store.transition_task(self.owner, verification["id"], "done",
+                                       evidence="checked")
+        with self.assertRaises(DomainError):
+            self.store.transition_task(self.owner, verification["id"], "waived",
+                                       waiver_reason="skip")
+        # Other tasks stay parallel: urgent removal can close first.
+        revoke = next(t for t in case["tasks"] if t["kind"] == "revoke_access")
+        self.store.transition_task(self.owner, revoke["id"], "done",
+                                   evidence="removed")
+        for task in case["tasks"][:-1]:
+            if task["id"] != revoke["id"]:
+                self.store.transition_task(self.owner, task["id"], "done",
+                                           evidence="verified")
+        done = self.store.transition_task(self.owner, verification["id"],
+                                          "done", evidence="re-checked")
+        self.assertEqual(done["status"], "done")
+        # A prerequisite cannot reopen under a closed verification.
+        with self.assertRaises(DomainError):
+            self.store.transition_task(self.owner, revoke["id"], "pending")
+        # Reopen verification first, then the prerequisite may reopen.
+        self.store.transition_task(self.owner, verification["id"], "pending")
+        reopened = self.store.transition_task(self.owner, revoke["id"], "pending")
+        self.assertEqual(reopened["status"], "pending")
+
+    def test_cross_workspace_access_is_denied(self):
+        case = self.make_case()
+        other = dict(self.owner, workspace_id=9999, email="other@other.test")
+        self.assertIsNone(self.store.get_case(9999, case["id"]))
+        self.assertIsNone(self.store.get_system(9999, self.github["id"]))
+        with self.assertRaises(DomainError):
+            self.store.transition_task(other, case["tasks"][0]["id"], "done",
+                                       evidence="x")
+        with self.assertRaises(DomainError):
+            self.store.complete_case(other, case["id"])
+        with self.assertRaises(DomainError):
+            self.store.create_case(other, {
+                "person_name": "Mallory", "last_day": "2099-01-31",
+                "system_ids": [self.github["id"]]})
+
+    def test_admin_cannot_mint_admins_and_input_validation(self):
+        admin = dict(self.owner, role="admin", email="admin@acme.test")
+        with self.assertRaises(DomainError):
+            self.store.create_user(admin, "new-admin@acme.test", "New",
+                                   "admin", "correct-horse-10")
+        created = self.store.create_user(admin, "op@acme.test", "Op",
+                                         "operator", "correct-horse-10")
+        self.assertEqual(created["role"], "operator")
+        with self.assertRaises(DomainError):
+            self.store.create_api_key(self.owner, "bad", ["root"])
+        with self.assertRaises(DomainError):
+            self.store.create_api_key(self.owner, "empty", [])
+        with self.assertRaises(DomainError):
+            self.store.create_webhook(self.owner, "https://example.com/hook",
+                                      "task.overdue")
+        with self.assertRaises(DomainError):
+            self.store.create_case(self.owner, {
+                "person_name": "Alex", "last_day": "2099-01-31",
+                "system_ids": ["not-an-id"]})
+        deduped = self.store.create_case(self.owner, {
+            "person_name": "Alex", "last_day": "2099-01-31",
+            "system_ids": [self.github["id"], self.github["id"]]})
+        revokes = [t for t in deduped["tasks"] if t["kind"] == "revoke_access"]
+        self.assertEqual(len(revokes), 1)
+
+    def test_case_terminal_state_and_ambiguous_email_login(self):
+        case = self.make_case()
+        cancelled = self.store.cancel_case(self.owner, case["id"], "duplicate")
+        self.assertEqual(cancelled["status"], "cancelled")
+        with self.assertRaises(DomainError):
+            self.store.cancel_case(self.owner, case["id"])
+        with self.assertRaises(DomainError):
+            self.store.complete_case(self.owner, case["id"])
+        # Same email + password in a second workspace: login must not guess.
+        self.store.conn.execute(
+            "INSERT INTO workspaces(id,name,slug,created_at) VALUES(99,'Beta','beta',?)",
+            ("2026-12-29T00:00:00+00:00",))
+        from leaverops.core import hash_password
+        self.store.conn.execute(
+            "INSERT INTO users(workspace_id,email,name,role,password_hash,created_at)"
+            " VALUES(99,'owner@acme.test','Owner2','owner',?,?)",
+            (hash_password("correct-horse-10"), "2026-12-29T00:00:00+00:00"))
+        self.store.conn.commit()
+        with self.assertRaises(DomainError):
+            self.store.authenticate("owner@acme.test", "correct-horse-10")
+        user = self.store.authenticate("owner@acme.test", "correct-horse-10",
+                                       "beta")
+        self.assertEqual(user["workspace_slug"], "beta")
+
     def test_overdue_and_risk_score(self):
         case = self.make_case(last_day="2020-01-01")
         self.assertTrue(all(t["overdue"] for t in case["tasks"]))

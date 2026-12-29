@@ -1,10 +1,11 @@
 # Features
 
-Status as of v0.1.0 (2026-12-29). "Implemented" means shipped in this repo
+Status as of v0.1.1 (2026-12-29). "Implemented" means shipped in this repo
 and covered by the test suite or a documented manual check — not planned.
 
 ## Implemented
-- [x] Multi-workspace tenancy with workspace isolation on every query
+- [x] Multi-workspace tenancy with workspace isolation on every query;
+      ambiguous login emails require the workspace slug
 - [x] RBAC: owner / admin / operator / auditor (read-only) / viewer
 - [x] Systems catalog: category, risk tier, owner team, revocation
       instructions, rotate-secrets flag; CSV import
@@ -16,6 +17,8 @@ and covered by the test suite or a documented manual check — not planned.
       transfer → final verification
 - [x] Task owners (teams) and SLA due times by risk tier
       (critical: last day 12:00, high: last day 18:00, medium: +24h, low: +72h)
+- [x] Final verification is dependency-gated: it cannot close until every
+      other task is done or waived (other tasks stay parallel)
 - [x] Evidence required to close critical/high tasks
 - [x] Admin-only task waivers with mandatory written reason
 - [x] Overdue detection and per-case risk score (0–100)
@@ -23,7 +26,8 @@ and covered by the test suite or a documented manual check — not planned.
 - [x] REST API with scoped, revocable API keys (read/write/admin)
 - [x] Signed webhooks (case.created, case.completed, webhook.test)
 - [x] Exports: cases CSV, per-case evidence pack JSON
-- [x] Operator web console (English UI), Chinese README
+- [x] Operator web console with EN/中文 language toggle; English and
+      Chinese READMEs
 - [x] Demo seed with simulated data only (`leaverops demo`)
 - [x] Docker image + compose; zero runtime dependencies (Python stdlib + SQLite)
 - [x] Security basics: PBKDF2 password hashing, hashed session/API tokens,
@@ -42,7 +46,6 @@ and covered by the test suite or a documented manual check — not planned.
 - [ ] Postgres backend (SQLite only today)
 - [ ] Advanced audit reports, hosted service, enterprise integrations
       (commercial candidates — see COMMERCIAL.md; none built yet)
-- [ ] Chinese UI localization (Chinese documentation exists)
 
 ## Known limitations
 - Audit chain is tamper-evident, not tamper-proof: protect the DB file and

@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS audit(
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS webhooks(
   id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, url TEXT NOT NULL,
-  secret_hash TEXT NOT NULL, events TEXT NOT NULL DEFAULT 'case.created,case.completed,task.overdue',
+  secret_hash TEXT NOT NULL, events TEXT NOT NULL DEFAULT 'case.created,case.completed',
   active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_tasks_case ON tasks(case_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_tasks_ws_status ON tasks(workspace_id, status, due_at);
@@ -162,7 +162,8 @@ class Store:
 
     # -- audit -------------------------------------------------------------
     def audit(self, workspace_id: int, actor: str, action: str, entity: str,
-              entity_id, detail: dict | None = None) -> dict:
+              entity_id, detail: dict | None = None,
+              commit: bool = True) -> dict:
         detail_json = json.dumps(detail or {}, ensure_ascii=False, sort_keys=True)
         created = now_iso()
         with self._lock:
@@ -180,7 +181,8 @@ class Store:
                 (workspace_id, actor, action, entity, str(entity_id), detail_json,
                  prev, digest, created),
             )
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
             return {"id": cur.lastrowid, "hash": digest, "prev_hash": prev,
                     "created_at": created}
 
@@ -203,7 +205,12 @@ class Store:
             "SELECT * FROM audit WHERE workspace_id=? ORDER BY id DESC LIMIT ?",
             (workspace_id, max(1, min(limit, 500))))
         for row in rows:
-            row["detail"] = json.loads(row["detail"] or "{}")
+            try:
+                row["detail"] = json.loads(row["detail"] or "{}")
+            except (ValueError, TypeError):
+                # Tampered/corrupt detail must not break the audit view;
+                # verify_audit() is what reports the broken chain.
+                row["detail"] = {"_unparseable": True}
         return rows
 
     # -- workspaces / users / auth ----------------------------------------
@@ -237,6 +244,9 @@ class Store:
         self.require(actor, "admin")
         if role not in ROLES:
             raise DomainError(f"role must be one of {', '.join(ROLES)}")
+        if role in ("owner", "admin") and actor.get("role") != "owner":
+            raise DomainError(
+                "only the workspace owner can create owner/admin users", 403)
         email = email.strip().lower()
         if "@" not in email:
             raise DomainError("a valid email is required")
@@ -253,7 +263,10 @@ class Store:
         return self.get_user(cur.lastrowid)
 
     def get_user(self, user_id: int) -> dict | None:
-        user = self._one("SELECT * FROM users WHERE id=?", (user_id,))
+        user = self._one(
+            "SELECT u.*, w.slug AS workspace_slug, w.name AS workspace_name"
+            " FROM users u JOIN workspaces w ON w.id=u.workspace_id"
+            " WHERE u.id=?", (user_id,))
         if user:
             user.pop("password_hash", None)
         return user
@@ -264,12 +277,26 @@ class Store:
             " WHERE workspace_id=? ORDER BY id", (workspace_id,))
         return rows
 
-    def authenticate(self, email: str, password: str) -> dict | None:
-        user = self._one(
-            "SELECT * FROM users WHERE email=? AND disabled=0",
-            (email.strip().lower(),))
-        if not user or not verify_password(password, user["password_hash"]):
+    def authenticate(self, email: str, password: str,
+                     workspace_slug: str = "") -> dict | None:
+        """Log in by email (+ workspace slug when the email exists in more
+        than one workspace, so a login can never land in the wrong tenant)."""
+        sql = ("SELECT u.*, w.slug AS workspace_slug, w.name AS workspace_name"
+               " FROM users u JOIN workspaces w ON w.id=u.workspace_id"
+               " WHERE u.email=? AND u.disabled=0")
+        params: list = [email.strip().lower()]
+        if workspace_slug.strip():
+            sql += " AND w.slug=?"
+            params.append(workspace_slug.strip().lower())
+        matches = [u for u in self._all(sql, tuple(params))
+                   if verify_password(password, u["password_hash"])]
+        if len(matches) > 1:
+            raise DomainError(
+                "this email exists in multiple workspaces; "
+                "specify workspace_slug to log in", 409)
+        if not matches:
             return None
+        user = matches[0]
         user.pop("password_hash", None)
         return user
 
@@ -287,7 +314,9 @@ class Store:
         if not token:
             return None
         row = self._one(
-            "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id"
+            "SELECT u.*, w.slug AS workspace_slug, w.name AS workspace_name"
+            " FROM sessions s JOIN users u ON u.id=s.user_id"
+            " JOIN workspaces w ON w.id=u.workspace_id"
             " WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
             (_token_hash(token), now_iso()))
         if row:
@@ -300,7 +329,12 @@ class Store:
     # -- API keys ----------------------------------------------------------
     def create_api_key(self, actor: dict, name: str, scopes: list[str]) -> dict:
         self.require(actor, "admin")
-        scopes = [s for s in scopes if s in ("read", "write", "admin")] or ["read"]
+        if not isinstance(scopes, list) or not scopes:
+            raise DomainError("scopes must be a non-empty list")
+        unknown = [s for s in scopes if s not in ("read", "write", "admin")]
+        if unknown:
+            raise DomainError(f"unknown API key scope(s): {', '.join(map(str, unknown))}")
+        scopes = list(dict.fromkeys(scopes))
         raw = "lo_" + secrets.token_urlsafe(32)
         cur = self._execute(
             "INSERT INTO api_keys(workspace_id,name,key_hash,scopes,created_by,created_at)"
@@ -426,9 +460,19 @@ class Store:
             raise DomainError(
                 f"departure_type must be one of {', '.join(DEPARTURE_TYPES)}")
         system_ids = data.get("system_ids") or []
+        if not isinstance(system_ids, list):
+            raise DomainError("system_ids must be a list")
         systems = []
-        for sid in system_ids:
-            system = self.get_system(actor["workspace_id"], int(sid))
+        seen: set[int] = set()
+        for raw_sid in system_ids:
+            try:
+                sid = int(raw_sid)
+            except (TypeError, ValueError):
+                raise DomainError(f"system id {raw_sid!r} is not an integer") from None
+            if sid in seen:
+                continue
+            seen.add(sid)
+            system = self.get_system(actor["workspace_id"], sid)
             if not system:
                 raise DomainError(f"system {sid} not found in this workspace", 404)
             systems.append(system)
@@ -500,6 +544,15 @@ class Store:
             return None
         tasks = [self._decorate_task(t) for t in self._all(
             "SELECT * FROM tasks WHERE case_id=? ORDER BY sort_order, id", (case_id,))]
+        open_others = sum(1 for t in tasks if t["kind"] != "verification"
+                          and t["status"] not in ("done", "waived"))
+        verification_closed = any(
+            t["kind"] == "verification" and t["status"] in ("done", "waived")
+            for t in tasks)
+        for task in tasks:
+            task["blocked_by_open_tasks"] = (
+                open_others if task["kind"] == "verification" else 0)
+            task["verification_closed"] = verification_closed
         case["tasks"] = tasks
         case["progress"] = self._progress(tasks)
         case["risk_score"] = self._risk_score(tasks)
@@ -571,18 +624,50 @@ class Store:
             self.require(actor, "admin")
             if not waiver_reason.strip():
                 raise DomainError("waiving a task requires a written reason")
+        # Final verification is the one hard dependency: it certifies that
+        # every other task is finished, so it cannot close (done or waived)
+        # while any sibling is still open. All other tasks stay parallel,
+        # so urgent access removal is never blocked. Symmetrically, a
+        # prerequisite cannot be reopened once verification has closed;
+        # reopen verification first so the record never claims a check
+        # that no longer holds.
+        siblings = self._all(
+            "SELECT * FROM tasks WHERE case_id=? AND id<>?",
+            (task["case_id"], task_id))
+        if task["kind"] == "verification" and status in ("done", "waived"):
+            open_siblings = [t for t in siblings
+                             if t["status"] not in ("done", "waived")]
+            if open_siblings:
+                raise DomainError(
+                    f"final verification cannot close: {len(open_siblings)} "
+                    "task(s) still open; complete or waive them first", 409)
+        if task["kind"] != "verification" and status not in ("done", "waived"):
+            verification = [t for t in siblings if t["kind"] == "verification"]
+            if verification and verification[0]["status"] in ("done", "waived"):
+                raise DomainError(
+                    "final verification is already closed; reopen it before "
+                    "reopening a prerequisite task", 409)
         completed = status in ("done", "waived")
-        self._execute(
-            "UPDATE tasks SET status=?, evidence=?, waiver_reason=?,"
-            " completed_by=?, completed_at=? WHERE id=?",
-            (status, evidence.strip(), waiver_reason.strip(),
-             actor["email"] if completed else "",
-             now_iso() if completed else None, task_id))
-        self.audit(actor["workspace_id"], actor["email"], f"task.{status}",
-                   "task", task_id,
-                   {"title": task["title"], "case_id": task["case_id"],
-                    "evidence": evidence.strip()[:500],
-                    "waiver_reason": waiver_reason.strip()[:500]})
+        # State change and its audit entry commit together: a crash must
+        # never leave a closed task with no audit record (or vice versa).
+        with self._lock:
+            try:
+                self.conn.execute(
+                    "UPDATE tasks SET status=?, evidence=?, waiver_reason=?,"
+                    " completed_by=?, completed_at=? WHERE id=?",
+                    (status, evidence.strip(), waiver_reason.strip(),
+                     actor["email"] if completed else "",
+                     now_iso() if completed else None, task_id))
+                self.audit(actor["workspace_id"], actor["email"],
+                           f"task.{status}", "task", task_id,
+                           {"title": task["title"], "case_id": task["case_id"],
+                            "evidence": evidence.strip()[:500],
+                            "waiver_reason": waiver_reason.strip()[:500]},
+                           commit=False)
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
         updated = self._one("SELECT * FROM tasks WHERE id=?", (task_id,))
         return self._decorate_task(updated)
 
@@ -591,6 +676,8 @@ class Store:
         case = self.get_case(actor["workspace_id"], case_id)
         if not case:
             raise DomainError("case not found", 404)
+        if case["status"] != "open":
+            raise DomainError(f"case is already {case['status']}", 409)
         open_tasks = [t for t in case["tasks"]
                       if t["status"] not in ("done", "waived")]
         if open_tasks:
@@ -609,6 +696,8 @@ class Store:
         case = self.get_case(actor["workspace_id"], case_id)
         if not case:
             raise DomainError("case not found", 404)
+        if case["status"] != "open":
+            raise DomainError(f"case is already {case['status']}", 409)
         self._execute(
             "UPDATE cases SET status='cancelled', completed_at=? WHERE id=?",
             (now_iso(), case_id))
@@ -661,13 +750,19 @@ class Store:
         self.require(actor, "admin")
         if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
             raise DomainError("webhook URL must be https:// (http allowed for localhost)")
+        allowed_events = {"case.created", "case.completed", "webhook.test"}
+        requested = [e.strip() for e in (events or "").split(",") if e.strip()]
+        unknown = [e for e in requested if e not in allowed_events]
+        if unknown:
+            raise DomainError(f"unknown webhook event(s): {', '.join(unknown)}")
+        events = ",".join(requested)
         secret = "whsec_" + secrets.token_urlsafe(24)
         cur = self._execute(
             "INSERT INTO webhooks(workspace_id,url,secret_hash,events,created_at)"
             " VALUES(?,?,?,?,?)",
             (actor["workspace_id"], url,
              hashlib.sha256(secret.encode()).hexdigest(),
-             events or "case.created,case.completed,task.overdue", now_iso()))
+             events or "case.created,case.completed", now_iso()))
         self.audit(actor["workspace_id"], actor["email"], "webhook.create",
                    "webhook", cur.lastrowid, {"url": url})
         return {"id": cur.lastrowid, "url": url, "secret": secret,

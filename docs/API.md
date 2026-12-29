@@ -5,7 +5,9 @@ status (400 validation, 401 unauthenticated, 403 forbidden, 404 not found,
 409 conflict, 429 rate limited).
 
 ## Auth
-- **Humans:** `POST /login` sets an HttpOnly session cookie. Cookie-authenticated
+- **Humans:** `POST /login` sets an HttpOnly session cookie. If the email
+  exists in multiple workspaces, include `workspace_slug` or the login is
+  refused with 409 rather than guessing a tenant. Cookie-authenticated
   mutations must send header `X-LeaverOps-Request: 1`.
 - **Machines:** `Authorization: Bearer lo_...` with an API key. Scopes:
   `read` (auditor-equivalent), `write` (+ operator), `admin` (+ user/key/
@@ -27,7 +29,7 @@ status (400 validation, 401 unauthenticated, 403 forbidden, 404 not found,
 | POST | `/api/v1/cases/{id}/complete` | write | 409 while tasks remain open |
 | POST | `/api/v1/cases/{id}/cancel` | admin | cancel with optional reason |
 | GET | `/api/v1/cases/{id}/evidence.json` | read | downloadable evidence pack |
-| POST | `/api/v1/tasks/{id}/transition` | write (waive: admin) | `{status, evidence, waiver_reason}` |
+| POST | `/api/v1/tasks/{id}/transition` | write (waive: admin) | `{status, evidence, waiver_reason}`; final verification returns 409 until all other tasks are done/waived |
 | GET | `/api/v1/audit` | read | latest 100 audit entries |
 | GET | `/api/v1/audit/verify` | read | hash-chain verification result |
 | GET | `/api/v1/export/cases.csv` | read | all cases as CSV |

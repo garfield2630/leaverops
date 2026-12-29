@@ -1,6 +1,6 @@
 # Roadmap
 
-## v0.1 (this release)
+## v0.1.x (current: v0.1.1)
 Catalog, cases with safe-order task generation, evidence-gated closure,
 admin waivers, SLA/risk, hash-chained audit, RBAC, API keys, signed webhooks,
 CSV import/export, evidence packs, Docker, zero dependencies.
